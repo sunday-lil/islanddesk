@@ -1,76 +1,106 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@color/desk_bg"
-    android:orientation="vertical">
+    android:layout_height="match_parent">
 
-    <TextView
-        android:id="@+id/tv_header"
+    <!-- 壁纸层 -->
+    <View
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingLeft="20dp"
-        android:paddingTop="18dp"
-        android:paddingRight="20dp"
-        android:paddingBottom="6dp"
-        android:text="21:36  ·  12月2日 星期三  —  灵动岛已关"
-        android:textColor="@color/desk_sub"
-        android:textSize="12sp" />
-
-    <EditText
-        android:id="@+id/et_search"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginLeft="16dp"
-        android:layout_marginTop="6dp"
-        android:layout_marginRight="16dp"
-        android:background="#1A1A20"
-        android:hint="搜索应用…"
-        android:imeOptions="actionSearch"
-        android:inputType="text"
-        android:padding="16dp"
-        android:singleLine="true"
-        android:textColor="@color/desk_text"
-        android:textColorHint="@color/desk_sub"
-        android:textSize="17sp" />
-
-    <ListView
-        android:id="@+id/lv_apps"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_marginTop="8dp"
-        android:layout_weight="1"
-        android:divider="#141418"
-        android:dividerHeight="1dp"
-        android:scrollbars="none" />
+        android:layout_height="match_parent"
+        android:background="@drawable/wallpaper" />
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#101014"
-        android:orientation="horizontal"
-        android:padding="10dp">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <Button
-            android:id="@+id/btn_island"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+        <!-- 图标网格：4 列，占据主要空间 -->
+        <GridView
+            android:id="@+id/gv_apps"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="16dp"
             android:layout_weight="1"
-            android:backgroundTint="#1F2A22"
-            android:text="灵动岛"
-            android:textColor="@color/desk_accent"
-            android:textSize="13sp" />
+            android:horizontalSpacing="0dp"
+            android:numColumns="4"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:scrollbars="none"
+            android:stretchMode="columnWidth"
+            android:verticalSpacing="12dp" />
 
-        <Button
-            android:id="@+id/btn_call"
-            android:layout_width="0dp"
+        <!-- 页码点 -->
+        <LinearLayout
+            android:id="@+id/ll_dots"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:backgroundTint="#2A1F1F"
-            android:text="假来电"
-            android:textColor="#FF6B5E"
-            android:textSize="13sp" />
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingTop="2dp"
+            android:paddingBottom="8dp" />
+
+        <!-- 搜索胶囊（iOS 16+ 位置：Dock 上方） -->
+        <EditText
+            android:id="@+id/et_search"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginLeft="56dp"
+            android:layout_marginRight="56dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/search_pill"
+            android:gravity="center"
+            android:hint="⌕  搜索"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:singleLine="true"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#8E8E93"
+            android:textSize="14sp" />
+
+        <!-- Dock -->
+        <LinearLayout
+            android:id="@+id/ll_dock"
+            android:layout_width="match_parent"
+            android:layout_height="84dp"
+            android:layout_marginLeft="10dp"
+            android:layout_marginRight="10dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/dock_bg"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp" />
+
+        <!-- 底部两个入口 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:id="@+id/btn_island"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:gravity="center"
+                android:minWidth="88dp"
+                android:text="灵动岛"
+                android:textColor="@color/system_green"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/btn_call"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="20dp"
+                android:gravity="center"
+                android:minWidth="88dp"
+                android:text="假来电"
+                android:textColor="@color/system_red"
+                android:textSize="14sp" />
+        </LinearLayout>
     </LinearLayout>
-</LinearLayout>
+</FrameLayout>

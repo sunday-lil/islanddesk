@@ -53,19 +53,18 @@ public class IslandService extends Service {
 
         float d = getResources().getDisplayMetrics().density;
         lp = new WindowManager.LayoutParams(
-                (int) (112 * d), (int) (32 * d),
+                (int) (132 * d), (int) (36 * d),
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        // 放在状态栏下面，避免压住系统的时间/电量图标
-        lp.y = statusBarHeight() + (int) (4 * d);
+        // 放在状态栏下方（不侵入状态栏，避免和系统图标打架）
+        lp.y = statusBarHeight() + (int) (2 * d);
 
         try {
             wm.addView(view, lp);
-            view.startClock();
         } catch (Exception e) {
             Log.e(TAG, "添加悬浮窗失败", e);
             stopSelf();
@@ -114,18 +113,53 @@ public class IslandService extends Service {
                 ? new Notification.Builder(this, CHANNEL)
                 : new Notification.Builder(this);
         b.setContentTitle("灵动岛")
-                .setContentText("悬浮在状态栏下方")
+                .setContentText("轻点展开 · 长按脉冲")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setOngoing(true);
         startForeground(NOTIFY_ID, b.build());
     }
 
+    static final String ACTION_SHOW_APP = "com.dog51.islanddesk.SHOW_APP";
+    static final String ACTION_CLEAR_APP = "com.dog51.islanddesk.CLEAR_APP";
+    static final String EXTRA_PKG = "pkg";
+    static final String EXTRA_LABEL = "label";
+
+    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable revert;
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && "EXPAND".equals(intent.getAction()) && view != null) {
-            view.expand();
+        if (intent != null && view != null) {
+            String action = intent.getAction();
+            if ("EXPAND".equals(action)) {
+                view.expand();
+            } else if (ACTION_SHOW_APP.equals(action)) {
+                String pkg = intent.getStringExtra(EXTRA_PKG);
+                String label = intent.getStringExtra(EXTRA_LABEL);
+                showApp(pkg, label);
+            } else if (ACTION_CLEAR_APP.equals(action)) {
+                view.clearApp();
+            }
         }
         return START_STICKY;
+    }
+
+    /** 把某个应用「送上岛」：显示图标 + 名称，8 秒后自动回落。 */
+    private void showApp(String pkg, String label) {
+        try {
+            android.graphics.drawable.Drawable icon = null;
+            if (pkg != null) {
+                icon = getPackageManager().getApplicationIcon(pkg);
+            }
+            view.showApp(icon, label);
+            if (revert != null) ui.removeCallbacks(revert);
+            revert = () -> {
+                if (view != null) view.clearApp();
+            };
+            ui.postDelayed(revert, 8000);
+        } catch (Exception e) {
+            Log.w(TAG, "showApp 失败", e);
+        }
     }
 
     @Override
@@ -137,7 +171,7 @@ public class IslandService extends Service {
         }
         try {
             if (view != null) {
-                view.stopClock();
+                view.stopTicker();
                 wm.removeView(view);
             }
         } catch (Exception ignored) {

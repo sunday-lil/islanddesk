@@ -1,54 +1,52 @@
 package com.dog51.islanddesk;
 
-import android.content.Context;
+import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
-import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
-import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
+import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.text.Collator;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * 小岛桌面：KISS 风格的极简启动器 + 灵动岛开关 + 假来电入口。
+ * 小岛桌面 —— iOS 主屏风格：
+ *   4 列图标网格 + 页码点 + 半透明 Dock + 底部搜索胶囊
+ *   大时钟不放在主屏（那是锁屏的东西），时间由灵动岛承担
  *
- * 交互：
- *   顶部搜索框输入 → 实时过滤应用
- *   点结果        → 打开应用
- *   底部三个按钮   → 灵动岛开关 / 安排假来电 / 刷新
+ * 低占用：GridView 复用 item、图标在载入时缓存、搜索只在文本变化时过滤。
  */
-public class LauncherActivity extends android.app.Activity {
+public class LauncherActivity extends Activity {
 
-    private static final String PREF = "desk";
+    private static final int DOCK_SIZE = 4;
+    private static final int PAGE_SIZE = 20;   // 5 行 × 4 列
 
     private final List<AppEntry> all = new ArrayList<>();
-    private final List<AppEntry> shown = new ArrayList<>();
+    private final List<AppEntry> page = new ArrayList<>();
+    private final List<AppEntry> dock = new ArrayList<>();
+
     private AppAdapter adapter;
+    private GridView grid;
     private EditText search;
-    private TextView header;
+    private LinearLayout dockBar, dots;
     private boolean islandRunning;
+    private int currentPage = 0;
 
     static class AppEntry {
         String label;
@@ -63,35 +61,34 @@ public class LauncherActivity extends android.app.Activity {
         setContentView(R.layout.activity_launcher);
 
         search = findViewById(R.id.et_search);
-        header = findViewById(R.id.tv_header);
-        ListView list = findViewById(R.id.lv_apps);
+        grid = findViewById(R.id.gv_apps);
+        dockBar = findViewById(R.id.ll_dock);
+        dots = findViewById(R.id.ll_dots);
 
         adapter = new AppAdapter();
-        list.setAdapter(adapter);
-        list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+        grid.setAdapter(adapter);
+        grid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                if (position >= shown.size()) return;
-                AppEntry e = shown.get(position);
-                try {
-                    startActivity(e.intent);
-                } catch (Exception ex) {
-                    toast("打不开：" + e.label);
-                }
+                if (position < 0 || position >= page.size()) return;
+                AppEntry e = page.get(position);
+                openApp(e, true);
             }
         });
 
+        grid.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < page.size()) showAppMenu(page.get(position));
+            return true;
+        });
+
         search.addTextChangedListener(new TextWatcher() {
-            @Override
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {
             }
 
-            @Override
             public void onTextChanged(CharSequence s, int a, int b, int c) {
                 filter(s.toString());
             }
 
-            @Override
             public void afterTextChanged(Editable s) {
             }
         });
@@ -101,25 +98,24 @@ public class LauncherActivity extends android.app.Activity {
                 startActivity(new Intent(this, FakeCallActivity.class)));
 
         loadApps();
-        updateHeader();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        updateHeader();
+        islandRunning = IslandService.isRunning();
         if (search.getText().length() > 0) search.setText("");
+        refreshDots();
     }
 
     // ------------------------------------------------------------------
     private void loadApps() {
         all.clear();
-        PackageManager pm = getPackageManager();
+        android.content.pm.PackageManager pm = getPackageManager();
         Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        List<ResolveInfo> ris = pm.queryIntentActivities(main, 0);
-        for (ResolveInfo ri : ris) {
+        for (android.content.pm.ResolveInfo ri : pm.queryIntentActivities(main, 0)) {
             String pkg = ri.activityInfo.packageName;
-            if (pkg.equals(getPackageName())) continue;   // 不列出自己
+            if (pkg.equals(getPackageName())) continue;
             AppEntry e = new AppEntry();
             e.pkg = pkg;
             e.label = String.valueOf(ri.loadLabel(pm));
@@ -130,36 +126,182 @@ public class LauncherActivity extends android.app.Activity {
         }
         Collator c = Collator.getInstance(Locale.CHINA);
         Collections.sort(all, (x, y) -> c.compare(x.label, y.label));
+
+        // Dock 取最常用的四个（这里用已安装的固定四类）
+        String[] prefer = {"com.tencent.mm", "com.android.dialer", "com.android.mms",
+                "com.android.camera", "tv.danmaku.bili", "com.deepseek.chat"};
+        dock.clear();
+        for (String p : prefer) {
+            for (AppEntry e : all) {
+                if (e.pkg.equals(p) && dock.size() < DOCK_SIZE) {
+                    dock.add(e);
+                    break;
+                }
+            }
+        }
+        for (AppEntry e : all) {
+            if (dock.size() >= DOCK_SIZE) break;
+            if (!dock.contains(e)) dock.add(e);
+        }
+
+        buildDock();
         filter("");
     }
 
-    private void filter(String q) {
-        shown.clear();
-        String key = q == null ? "" : q.trim().toLowerCase();
-        for (AppEntry e : all) {
-            if (key.isEmpty() || e.label.toLowerCase().contains(key) || e.pkg.toLowerCase().contains(key)) {
-                shown.add(e);
-            }
+    private void buildDock() {
+        dockBar.removeAllViews();
+        for (AppEntry e : dock) {
+            dockBar.addView(makeIconView(e, true));
         }
-        if (shown.isEmpty() && !key.isEmpty()) {
-            AppEntry none = new AppEntry();
-            none.label = "没有匹配的应用";
-            shown.add(none);
-        }
-        adapter.notifyDataSetChanged();
     }
 
-    private void updateHeader() {
-        islandRunning = IslandService.isRunning();
-        String time = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
-        String date = new SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(new Date());
-        header.setText(time + "  ·  " + date + "  —  灵动岛" + (islandRunning ? "已开" : "已关"));
+    private View makeIconView(AppEntry e, boolean inDock) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                inDock ? dp(64) : ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (inDock) {
+            lp.leftMargin = dp(6);
+            lp.rightMargin = dp(6);
+            lp.gravity = Gravity.CENTER;
+        }
+        box.setLayoutParams(lp);
+
+        ImageView iv = new ImageView(this);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(58), dp(58)));
+        iv.setImageDrawable(e.icon);
+        box.addView(iv);
+
+        if (!inDock) {
+            TextView tv = new TextView(this);
+            tv.setText(e.label);
+            tv.setTextColor(AppleTokens.LABEL);
+            tv.setTextSize(11);
+            tv.setGravity(Gravity.CENTER);
+            tv.setMaxLines(1);
+            tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(6);
+            tv.setLayoutParams(tlp);
+            box.addView(tv);
+        }
+
+        box.setOnClickListener(v -> openApp(e, true));
+        box.setOnLongClickListener(v -> {
+            showAppMenu(e);
+            return true;
+        });
+        return box;
+    }
+
+    private void filter(String q) {
+        String key = q == null ? "" : q.trim().toLowerCase();
+
+        // 搜索时进入「列表态」：把全部匹配结果放一页；否则按页切分
+        List<AppEntry> src = new ArrayList<>();
+        for (AppEntry e : all) {
+            if (key.isEmpty() || e.label.toLowerCase().contains(key) || e.pkg.contains(key)) {
+                src.add(e);
+            }
+        }
+
+        page.clear();
+        if (key.isEmpty()) {
+            int from = currentPage * PAGE_SIZE;
+            for (int i = from; i < Math.min(src.size(), from + PAGE_SIZE); i++) page.add(src.get(i));
+        } else {
+            page.addAll(src);
+        }
+        adapter.notifyDataSetChanged();
+        dots.setVisibility(key.isEmpty() ? View.VISIBLE : View.GONE);
+        refreshDots();
+    }
+
+    private void refreshDots() {
+        dots.removeAllViews();
+        int pages = Math.max(1, (all.size() + PAGE_SIZE - 1) / PAGE_SIZE);
+        for (int i = 0; i < Math.min(pages, 5); i++) {
+            View dot = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(6), dp(6));
+            lp.leftMargin = dp(3);
+            lp.rightMargin = dp(3);
+            dot.setLayoutParams(lp);
+            dot.setBackgroundResource(i == currentPage
+                    ? R.drawable.dot_on : R.drawable.dot_off);
+            dots.addView(dot);
+        }
+    }
+
+    /** 打开应用；sendToIsland=true 时同步把应用送上灵动岛。 */
+    private void openApp(AppEntry e, boolean sendToIsland) {
+        if (sendToIsland && IslandService.isRunning()) {
+            Intent i = new Intent(this, IslandService.class);
+            i.setAction(IslandService.ACTION_SHOW_APP);
+            i.putExtra(IslandService.EXTRA_PKG, e.pkg);
+            i.putExtra(IslandService.EXTRA_LABEL, e.label);
+            startService(i);
+        }
+        try {
+            startActivity(e.intent);
+        } catch (Exception ex) {
+            toast("打不开：" + e.label);
+        }
+    }
+
+    /** 长按应用：KISS 风格的选项菜单。 */
+    private void showAppMenu(AppEntry e) {
+        final String[] items = {
+                "打开",
+                "送上灵动岛",
+                "应用信息",
+                "卸载"
+        };
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(e.label)
+                .setItems(items, (d, which) -> {
+                    switch (which) {
+                        case 0:
+                            openApp(e, true);
+                            break;
+                        case 1:
+                            if (!IslandService.isRunning()) {
+                                toast("先打开灵动岛");
+                                return;
+                            }
+                            Intent i = new Intent(this, IslandService.class);
+                            i.setAction(IslandService.ACTION_SHOW_APP);
+                            i.putExtra(IslandService.EXTRA_PKG, e.pkg);
+                            i.putExtra(IslandService.EXTRA_LABEL, e.label);
+                            startService(i);
+                            toast(e.label + " 已上岛");
+                            break;
+                        case 2:
+                            startActivity(new Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.parse("package:" + e.pkg)));
+                            break;
+                        case 3:
+                            new android.app.AlertDialog.Builder(this)
+                                    .setTitle("卸载 " + e.label + "？")
+                                    .setPositiveButton("卸载", (dd, ww) -> startActivity(
+                                            new Intent(Intent.ACTION_DELETE,
+                                                    android.net.Uri.parse("package:" + e.pkg))))
+                                    .setNegativeButton("取消", null)
+                                    .show();
+                            break;
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     private void toggleIsland() {
-        if (!islandRunning) {
+        if (!IslandService.isRunning()) {
             if (!IslandService.canDraw(this)) {
-                toast("先去「设置 → 更多设置 → 权限管理 → 小岛桌面」打开悬浮窗");
+                toast("去 vivo 权限管理打开「悬浮窗」");
                 return;
             }
             startService(new Intent(this, IslandService.class));
@@ -168,75 +310,42 @@ public class LauncherActivity extends android.app.Activity {
             stopService(new Intent(this, IslandService.class));
             toast("灵动岛已关闭");
         }
-        header.postDelayed(this::updateHeader, 300);
+        islandRunning = !islandRunning;
     }
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
     // ------------------------------------------------------------------
     private class AppAdapter extends BaseAdapter {
-        @Override
         public int getCount() {
-            return shown.size();
+            return page.size();
         }
 
-        @Override
         public Object getItem(int i) {
-            return shown.get(i);
+            return page.get(i);
         }
 
-        @Override
         public long getItemId(int i) {
             return i;
         }
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
-            LinearLayout row;
-            if (convertView == null) {
-                row = new LinearLayout(LauncherActivity.this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(20), dp(12), dp(20), dp(12));
+            View v = convertView;
+            if (v == null) v = getLayoutInflater().inflate(R.layout.item_app, parent, false);
 
-                ImageView icon = new ImageView(LauncherActivity.this);
-                icon.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
-                icon.setTag("icon");
-
-                TextView label = new TextView(LauncherActivity.this);
-                label.setTextColor(0xFFEDEDED);
-                label.setTextSize(16);
-                LinearLayout.LayoutParams lp =
-                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                lp.leftMargin = dp(16);
-                label.setLayoutParams(lp);
-                label.setTag("label");
-
-                row.addView(icon);
-                row.addView(label);
-            } else {
-                row = (LinearLayout) convertView;
-            }
-
-            AppEntry e = shown.get(position);
-            ImageView icon = (ImageView) row.findViewWithTag("icon");
-            TextView label = (TextView) row.findViewWithTag("label");
-            if (e.pkg == null) {
-                icon.setVisibility(View.GONE);
-                label.setTextColor(0xFF666666);
-            } else {
-                icon.setVisibility(View.VISIBLE);
-                icon.setImageDrawable(e.icon);
-                label.setTextColor(0xFFEDEDED);
-            }
-            label.setText(e.label);
-            return row;
+            AppEntry e = page.get(position);
+            ImageView iv = v.findViewById(R.id.iv_icon);
+            TextView tv = v.findViewById(R.id.tv_label);
+            iv.setImageDrawable(e.icon);
+            tv.setText(e.label);
+            return v;
         }
-    }
-
-    private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
     }
 }

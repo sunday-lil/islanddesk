@@ -23,6 +23,14 @@ public class TestReceiver extends BroadcastReceiver {
             }
             return;
         }
+        if ("com.dog51.islanddesk.SHOW_APP".equals(action)) {
+            Intent i = new Intent(ctx, IslandService.class);
+            i.setAction(IslandService.ACTION_SHOW_APP);
+            i.putExtra(IslandService.EXTRA_PKG, intent.getStringExtra("pkg"));
+            i.putExtra(IslandService.EXTRA_LABEL, intent.getStringExtra("label"));
+            ctx.startService(i);
+            return;
+        }
         if ("com.dog51.islanddesk.TEST_RING".equals(action)) {
             String name = intent.getStringExtra("name");
             String number = intent.getStringExtra("number");

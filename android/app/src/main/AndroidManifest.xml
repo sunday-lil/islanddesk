@@ -60,6 +60,7 @@
             <intent-filter>
                 <action android:name="com.dog51.islanddesk.TEST_RING" />
                 <action android:name="com.dog51.islanddesk.TOGGLE_ISLAND" />
+                <action android:name="com.dog51.islanddesk.SHOW_APP" />
             </intent-filter>
         </receiver>
 

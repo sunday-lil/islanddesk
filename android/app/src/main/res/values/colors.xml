@@ -1,14 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="desk_bg">#0A0A0C</color>
-    <color name="desk_row">#121216</color>
-    <color name="desk_text">#EDEDED</color>
-    <color name="desk_sub">#7A7A80</color>
-    <color name="desk_accent">#34C759</color>
+    <!-- iOS Dark 系统色 -->
+    <color name="system_blue">#0A84FF</color>
+    <color name="system_green">#30D158</color>
+    <color name="system_orange">#FF9F0A</color>
+    <color name="system_red">#FF453A</color>
+
+    <color name="label">#FFFFFF</color>
+    <color name="secondary_label">#99EBEBF5</color>
+    <color name="tertiary_label">#4DEBEBF5</color>
+
+    <color name="separator">#99545458</color>
+    <color name="system_background">#000000</color>
+    <color name="secondary_background">#1C1C1E</color>
+    <color name="tertiary_background">#2C2C2E</color>
+
+    <!-- 兼容旧布局里的名字 -->
+    <color name="desk_bg">#000000</color>
+    <color name="desk_row">#1C1C1E</color>
+    <color name="desk_text">#FFFFFF</color>
+    <color name="desk_sub">#99EBEBF5</color>
+    <color name="desk_accent">#30D158</color>
+
     <color name="call_bg">#0B1220</color>
-    <color name="call_accent">#2ECC71</color>
-    <color name="call_danger">#E74C3C</color>
-    <color name="call_text">#ECF0F1</color>
-    <color name="call_sub">#95A5A6</color>
+    <color name="call_accent">#30D158</color>
+    <color name="call_danger">#FF453A</color>
+    <color name="call_text">#FFFFFF</color>
+    <color name="call_sub">#99EBEBF5</color>
     <color name="call_btn_text">#FFFFFF</color>
 </resources>

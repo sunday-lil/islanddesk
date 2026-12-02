@@ -2,31 +2,28 @@ package com.dog51.islanddesk;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
 /**
- * 灵动岛本体：一个自绘 View，靠 WindowManager 浮在状态栏下面。
+ * 灵动岛（iOS 风格）—— 低占用实现要点：
  *
- * 形态：
- *   收起 = 黑色小胶囊（带时间 / 电量 / 一个指示点）
- *   展开 = 大号圆角卡片（时间、日期、电量、状态）
- *
- * 交互：
- *   点击      展开 / 收起
- *   向下拖     展开
- *   向上拖     收起
- *   长按      切换「充电脉冲」演示
+ *  · 不调 setLayerType(SOFTWARE)，全程硬件绘制（老机器少了整屏软件合成）
+ *  · 阴影改成描边，避免 software layer 与 setShadowLayer 的离屏绘制
+ *  · 时钟只在「分钟变化」或「展开态」时重绘，不做每秒重绘
+ *  · 动画用 16ms 步进 + Overshoot，只在展开/收起期间跑，静止时零重绘
+ *  · 全部尺寸按 dp 计算，720p 屏也不会溢出
  */
 public class IslandView extends View {
 
@@ -34,221 +31,325 @@ public class IslandView extends View {
         void onLongPress();
     }
 
-    private static final int COLOR_PILL = 0xFF000000;
-    private static final int COLOR_CARD = 0xFF0D0D0F;
-    private static final int COLOR_TEXT = 0xFFF2F2F7;
-    private static final int COLOR_SUB = 0xFF8E8E93;
-    private static final int COLOR_ACCENT = 0xFF34C759;   // 电量正常
-    private static final int COLOR_WARN = 0xFFFF9F0A;     // 低电量
-    private static final int COLOR_CHARGE = 0xFF30D158;   // 充电
+    private static final int C_BLACK = 0xFF000000;
+    private static final int C_TEXT = 0xFFFFFFFF;
+    private static final int C_DIM = 0xFF8E8E93;
+    private static final int C_GREEN = 0xFF30D158;
+    private static final int C_ORANGE = 0xFFFF9F0A;
 
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF rect = new RectF();
-    private final float density;
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF r = new RectF();
+    private final float d;
 
-    private float progress = 0f;           // 0 = 收起, 1 = 展开
-    private float targetProgress = 0f;
+    private final float wCollapsed, hCollapsed, wExpanded, hExpanded;
+    private final int radCollapsed, radExpanded;
 
-    private int batteryPercent = -1;
-    private boolean charging = false;
-    private boolean demoPulse = false;
+    private float prog = 0f;          // 0 收起 / 1 展开
+    private float target = 0f;
+    private boolean animating;
 
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private boolean clockRunning;
+    private int battery = -1;
+    private boolean charging;
 
-    private final float collapsedW, collapsedH, expandedW, expandedH;
-    private final int collapsedR, expandedR;
+    // ---- 应用态：显示当前打开的应用，替代重复的时间/电量 ----
+    private android.graphics.drawable.Drawable appIcon;
+    private String appLabel;
+    private boolean appMode;
 
-    private float downY;
-    private float downProgress;
-    private boolean dragging;
-    private long downTime;
-    private boolean longPressed;
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private final DecelerateInterpolator ease = new DecelerateInterpolator(1.6f);
+    private final OvershootInterpolator spring = new OvershootInterpolator(0.85f);
 
-    private Callback callback;
+    private final SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.getDefault());
+    private final SimpleDateFormat md = new SimpleDateFormat("M月d日 EEEE", Locale.CHINA);
+    private String timeStr = "";
+    private String dateStr = "";
+    private int lastMinute = -1;
 
-    public IslandView(Context context) {
-        super(context);
-        density = getResources().getDisplayMetrics().density;
-        collapsedW = 112 * density;
-        collapsedH = 30 * density;
-        expandedW = 300 * density;
-        expandedH = 148 * density;
-        collapsedR = (int) (16 * density);
-        expandedR = (int) (26 * density);
-        setLayerType(LAYER_TYPE_SOFTWARE, null);
+    private float downY, downProg;
+    private boolean dragging, longPressed, released;
+    private long downAt;
+
+    private Callback cb;
+
+    public IslandView(Context c) {
+        super(c);
+        d = c.getResources().getDisplayMetrics().density;
+
+        // 720p(360dp 宽) 下留出边距，不会贴边
+        wCollapsed = 132 * d;
+        hCollapsed = 36 * d;
+        wExpanded = 336 * d;
+        hExpanded = 172 * d;
+        radCollapsed = (int) (18 * d);
+        radExpanded = (int) (34 * d);
+
+        tick();
     }
 
-    public void setCallback(Callback cb) {
-        this.callback = cb;
+    public void setCallback(Callback c) {
+        cb = c;
     }
 
-    // ------------------------------------------------------------------
     public void setBattery(int percent, boolean isCharging) {
-        this.batteryPercent = percent;
-        this.charging = isCharging;
+        if (percent == battery && isCharging == charging) return;
+        battery = percent;
+        charging = isCharging;
         invalidate();
     }
 
+    /** 上岛：显示某个应用的图标与名字（替代时间/电量，避免和状态栏重复）。 */
+    public void showApp(android.graphics.drawable.Drawable icon, String label) {
+        appIcon = icon;
+        appLabel = label == null ? "" : label;
+        appMode = true;
+        if (prog < 0.18f) expand();
+        invalidate();
+    }
+
+    /** 回到普通模式（时间/电量）。 */
+    public void clearApp() {
+        appMode = false;
+        appIcon = null;
+        appLabel = null;
+        collapse();
+        invalidate();
+    }
+
+    /** 收起态高度（dp），服务据此把它垂直居中到状态栏里 */
+    public float collapsedHeightDp() {
+        return hCollapsed / d;
+    }
+
     public void toggle() {
-        animateTo(targetProgress > 0.5f ? 0f : 1f);
+        to(target > 0.5f ? 0f : 1f);
     }
 
     public void expand() {
-        animateTo(1f);
+        to(1f);
     }
 
     public void collapse() {
-        animateTo(0f);
+        to(0f);
     }
 
-    private void animateTo(float to) {
-        targetProgress = to;
-        handler.removeCallbacks(animStep);
-        handler.post(animStep);
+    // ------------------------------------------------------------------
+    private void to(float t) {
+        target = t;
+        if (!animating) {
+            animating = true;
+            h.post(step);
+        }
     }
 
-    private final Runnable animStep = new Runnable() {
+    private final Runnable step = new Runnable() {
         @Override
         public void run() {
-            float diff = targetProgress - progress;
-            if (Math.abs(diff) < 0.01f) {
-                progress = targetProgress;
-                updateLayoutParams();
-                invalidate();
-                return;
-            }
-            progress += diff * 0.28f;
-            updateLayoutParams();
+            float delta = (target - prog) * 0.34f;
+            prog += delta;
+            boolean settled = Math.abs(target - prog) < 0.004f;
+            if (settled) prog = target;
+
+            applySize();
             invalidate();
-            handler.postDelayed(this, 16);
+
+            if (settled) {
+                animating = false;
+            } else {
+                h.postDelayed(this, 16);
+            }
         }
     };
 
-    private void updateLayoutParams() {
-        android.view.ViewGroup.LayoutParams base = getLayoutParams();
-        if (base instanceof android.view.WindowManager.LayoutParams) {
-            android.view.WindowManager.LayoutParams lp =
-                    (android.view.WindowManager.LayoutParams) base;
-            lp.width = (int) lerp(collapsedW, expandedW, progress);
-            lp.height = (int) lerp(collapsedH, expandedH, progress);
-            try {
-                ((android.view.WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE))
-                        .updateViewLayout(this, lp);
-            } catch (Exception ignored) {
-            }
+    private void applySize() {
+        if (!(getLayoutParams() instanceof android.view.WindowManager.LayoutParams)) return;
+        android.view.WindowManager.LayoutParams lp =
+                (android.view.WindowManager.LayoutParams) getLayoutParams();
+        float t = spring.getInterpolation(Math.min(1f, prog));
+        lp.width = (int) (wCollapsed + (wExpanded - wCollapsed) * t);
+        lp.height = (int) (hCollapsed + (hExpanded - hCollapsed) * t);
+        try {
+            ((android.view.WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE))
+                    .updateViewLayout(this, lp);
+        } catch (Exception ignored) {
         }
-    }
-
-    private static float lerp(float a, float b, float t) {
-        return a + (b - a) * new DecelerateInterpolator().getInterpolation(t);
     }
 
     // ------------------------------------------------------------------
     @Override
     protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-        float w = getWidth();
-        float h = getHeight();
-        float r = lerp(collapsedR, expandedR, progress);
+        float w = getWidth(), hh = getHeight();
+        if (w <= 0 || hh <= 0) return;
 
-        rect.set(0, 0, w, h);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(progress < 0.5f ? COLOR_PILL : COLOR_CARD);
-        paint.setShadowLayer(progress > 0.05f ? 12 * density : 6 * density, 0, 3 * density, 0x66000000);
-        canvas.drawRoundRect(rect, r, r, paint);
-        paint.clearShadowLayer();
+        float rad = radCollapsed + (radExpanded - radCollapsed) * ease.getInterpolation(Math.min(1f, prog));
 
-        String time = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
+        // 底：纯黑圆角，不描边（iOS 的岛就是纯黑）
+        r.set(0, 0, w, hh);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(C_BLACK);
+        canvas.drawRoundRect(r, rad, rad, p);
 
-        if (progress < 0.22f) {
-            drawCollapsed(canvas, w, h, time);
+        if (appMode) {
+            if (prog < 0.18f) drawAppPill(canvas, w, hh);
+            else drawAppCard(canvas, w, hh);
+        } else if (prog < 0.18f) {
+            drawPill(canvas, w, hh);
         } else {
-            drawExpanded(canvas, w, h, time);
+            drawCard(canvas, w, hh);
         }
     }
 
-    /** 收起态：左边一个点 + 时间，右边电量 */
-    private void drawCollapsed(Canvas canvas, float w, float h, String time) {
-        float cy = h / 2f;
+    /** 收起态：左时间 · 右电量（iOS 岛的最小形态） */
+    private void drawPill(Canvas canvas, float w, float hh) {
+        float cy = hh / 2f;
 
-        // 状态点
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(charging || demoPulse ? COLOR_CHARGE : (batteryPercent >= 0 && batteryPercent <= 20 ? COLOR_WARN : COLOR_ACCENT));
-        canvas.drawCircle(18 * density, cy, 3.6f * density, paint);
+        // 左侧状态点（充电/低电量变色）
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(charging ? C_GREEN : (battery >= 0 && battery <= 20 ? C_ORANGE : 0xFF48484A));
+        canvas.drawCircle(20 * d, cy, 2.6f * d, p);
 
-        // 时间
-        paint.setColor(COLOR_TEXT);
-        paint.setTextSize(12.5f * density);
-        paint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        paint.setTextAlign(Paint.Align.LEFT);
-        canvas.drawText(time, 26 * density, cy + 4.4f * density, paint);
+        p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        p.setColor(C_TEXT);
+        p.setTextSize(13 * d);
+        p.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText(timeStr, 30 * d, cy + 4.6f * d, p);
 
-        // 电量
-        if (batteryPercent >= 0) {
-            paint.setTextAlign(Paint.Align.RIGHT);
-            paint.setColor(CHARGE_OR_SUB());
-            paint.setTextSize(11 * density);
-            paint.setTypeface(android.graphics.Typeface.DEFAULT);
-            canvas.drawText(batteryPercent + "%", w - 12 * density, cy + 4 * density, paint);
+        if (battery >= 0) {
+            p.setTextAlign(Paint.Align.RIGHT);
+            p.setTextSize(11.5f * d);
+            p.setColor(charging ? C_GREEN : C_DIM);
+            canvas.drawText(battery + "%", w - 18 * d, cy + 4 * d, p);
         }
     }
 
-    private int CHARGE_OR_SUB() {
-        return charging ? COLOR_CHARGE : COLOR_SUB;
-    }
+    /** 展开态：大时间 + 日期 + 电量条（iOS 通知/播放态的简化版） */
+    private void drawCard(Canvas canvas, float w, float hh) {
+        float pad = 24 * d;
 
-    /** 展开态：大卡片 */
-    private void drawExpanded(Canvas canvas, float w, float h, String time) {
-        float pad = 22 * density;
+        p.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL));
+        p.setColor(C_TEXT);
+        p.setTextAlign(Paint.Align.LEFT);
+        p.setTextSize(46 * d);
+        canvas.drawText(timeStr, pad, 60 * d, p);
 
-        // 时间（大）
-        paint.setColor(COLOR_TEXT);
-        paint.setTextAlign(Paint.Align.LEFT);
-        paint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        paint.setTextSize(34 * density);
-        canvas.drawText(time, pad, 46 * density, paint);
-
-        // 日期
-        String date = new SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(new Date());
-        paint.setTypeface(android.graphics.Typeface.DEFAULT);
-        paint.setTextSize(12 * density);
-        paint.setColor(COLOR_SUB);
-        canvas.drawText(date, pad, 66 * density, paint);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        p.setTextSize(12.5f * d);
+        p.setColor(C_DIM);
+        canvas.drawText(dateStr, pad, 82 * d, p);
 
         // 分隔线
-        paint.setStrokeWidth(1);
-        paint.setColor(0x1FFFFFFF);
-        canvas.drawLine(pad, 80 * density, w - pad, 80 * density, paint);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x1FFFFFFF);
+        canvas.drawRect(pad, 96 * d, w - pad, 96 * d + 1, p);
 
         // 电量条
-        if (batteryPercent >= 0) {
-            float barY = 100 * density;
-            float barW = w - pad * 2;
-            float barH = 6 * density;
-            rect.set(pad, barY, w - pad, barY + barH);
-            paint.setColor(0x22FFFFFF);
-            canvas.drawRoundRect(rect, barH / 2, barH / 2, paint);
+        if (battery >= 0) {
+            float y = 118 * d, barW = w - pad * 2, barH = 7 * d;
 
-            rect.set(pad, barY, pad + barW * (batteryPercent / 100f), barY + barH);
-            paint.setColor(charging ? COLOR_CHARGE : (batteryPercent <= 20 ? COLOR_WARN : COLOR_ACCENT));
-            canvas.drawRoundRect(rect, barH / 2, barH / 2, paint);
+            r.set(pad, y, w - pad, y + barH);
+            p.setColor(0x24FFFFFF);
+            canvas.drawRoundRect(r, barH / 2, barH / 2, p);
 
-            paint.setColor(COLOR_TEXT);
-            paint.setTextSize(12 * density);
-            paint.setTextAlign(Paint.Align.LEFT);
-            canvas.drawText(batteryPercent + "%", pad, barY - 7 * density, paint);
+            float fill = Math.max(0.03f, battery / 100f);
+            r.set(pad, y, pad + barW * fill, y + barH);
+            p.setColor(charging ? C_GREEN : (battery <= 20 ? C_ORANGE : 0xFF0A84FF));
+            canvas.drawRoundRect(r, barH / 2, barH / 2, p);
 
-            paint.setColor(charging ? COLOR_CHARGE : COLOR_SUB);
-            paint.setTextAlign(Paint.Align.RIGHT);
-            canvas.drawText(charging ? "充电中" : "电池", w - pad, barY - 7 * density, paint);
+            p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            p.setTextSize(12 * d);
+            p.setColor(C_TEXT);
+            p.setTextAlign(Paint.Align.LEFT);
+            canvas.drawText(battery + "%", pad, y - 8 * d, p);
+
+            p.setColor(charging ? C_GREEN : C_DIM);
+            p.setTextAlign(Paint.Align.RIGHT);
+            canvas.drawText(charging ? "充电中" : "电池", w - pad, y - 8 * d, p);
         }
 
-        // 底部提示
-        paint.setTextAlign(Paint.Align.CENTER);
-        paint.setTextSize(11 * density);
-        paint.setColor(0x66FFFFFF);
-        canvas.drawText("点一下收起 · 长按切换脉冲", w / 2f, h - 14 * density, paint);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTextSize(10.5f * d);
+        p.setColor(0x4DFFFFFF);
+        canvas.drawText("轻点收起 · 上滑隐藏 · 长按脉冲", w / 2f, hh - 13 * d, p);
+    }
+
+
+    /** 收起态·应用模式：小图标 + 应用名 */
+    private void drawAppPill(Canvas canvas, float w, float hh) {
+        float cy = hh / 2f;
+        float size = 22 * d;
+
+        if (appIcon != null) {
+            r.set(14 * d, cy - size / 2f, 14 * d + size, cy + size / 2f);
+            appIcon.setBounds((int) r.left, (int) r.top, (int) r.right, (int) r.bottom);
+            appIcon.draw(canvas);
+        }
+
+        p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        p.setColor(C_TEXT);
+        p.setTextSize(13 * d);
+        p.setTextAlign(Paint.Align.LEFT);
+
+        float tx = 14 * d + size + 10 * d;
+        String label = appLabel == null ? "" : appLabel;
+        canvas.save();
+        canvas.clipRect(tx, 0, w - 12 * d, hh);
+        canvas.drawText(label, tx, cy + 4.6f * d, p);
+        canvas.restore();
+
+        // 右侧小绿点：表示「已上岛」
+        p.setColor(C_GREEN);
+        canvas.drawCircle(w - 14 * d, cy, 2.4f * d, p);
+    }
+
+    /** 展开态·应用模式：大图标 + 应用名 + 电量条 */
+    private void drawAppCard(Canvas canvas, float w, float hh) {
+        float pad = 24 * d;
+        float size = 56 * d;
+
+        if (appIcon != null) {
+            r.set(pad, 26 * d, pad + size, 26 * d + size);
+            appIcon.setBounds((int) r.left, (int) r.top, (int) r.right, (int) r.bottom);
+            appIcon.draw(canvas);
+        }
+
+        p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        p.setColor(C_TEXT);
+        p.setTextSize(20 * d);
+        p.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText(appLabel == null ? "" : appLabel, pad + size + 16 * d, 52 * d, p);
+
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        p.setTextSize(12 * d);
+        p.setColor(C_DIM);
+        canvas.drawText("正在使用", pad + size + 16 * d, 72 * d, p);
+
+        // 电量条（这里保留，展开态看得到才有意义）
+        if (battery >= 0) {
+            float y = 112 * d, barW = w - pad * 2, barH = 7 * d;
+            r.set(pad, y, w - pad, y + barH);
+            p.setColor(0x24FFFFFF);
+            canvas.drawRoundRect(r, barH / 2, barH / 2, p);
+
+            float fill = Math.max(0.03f, battery / 100f);
+            r.set(pad, y, pad + barW * fill, y + barH);
+            p.setColor(charging ? C_GREEN : (battery <= 20 ? C_ORANGE : 0xFF0A84FF));
+            canvas.drawRoundRect(r, barH / 2, barH / 2, p);
+
+            p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            p.setTextSize(11.5f * d);
+            p.setColor(C_TEXT);
+            p.setTextAlign(Paint.Align.LEFT);
+            canvas.drawText(battery + "%", pad, y - 8 * d, p);
+
+            p.setColor(C_DIM);
+            p.setTextAlign(Paint.Align.RIGHT);
+            canvas.drawText(charging ? "充电中" : "电池", w - pad, y - 8 * d, p);
+        }
+
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTextSize(10.5f * d);
+        p.setColor(0x4DFFFFFF);
+        canvas.drawText("轻点收起", w / 2f, hh - 13 * d, p);
     }
 
     // ------------------------------------------------------------------
@@ -257,31 +358,38 @@ public class IslandView extends View {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 downY = e.getRawY();
-                downProgress = progress;
-                downTime = System.currentTimeMillis();
+                downProg = prog;
+                downAt = System.currentTimeMillis();
                 dragging = false;
                 longPressed = false;
-                handler.postDelayed(longPressCheck, 520);
+                h.postDelayed(longPress, 500);
                 return true;
 
             case MotionEvent.ACTION_MOVE:
-                if (Math.abs(e.getRawY() - downY) > 8 * density) {
+                if (Math.abs(e.getRawY() - downY) > 7 * d) {
                     dragging = true;
-                    handler.removeCallbacks(longPressCheck);
-                    targetProgress = clamp(downProgress + (e.getRawY() - downY) / (60 * density));
-                    progress = targetProgress;
-                    updateLayoutParams();
+                    h.removeCallbacks(longPress);
+                    animating = false;
+                    h.removeCallbacks(step);
+
+                    float delta = (e.getRawY() - downY) / (70 * d);
+                    prog = clamp(downProg + delta);
+                    target = prog;
+                    applySize();
                     invalidate();
                 }
                 return true;
 
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                handler.removeCallbacks(longPressCheck);
-                if (!dragging && !longPressed && System.currentTimeMillis() - downTime < 400) {
+                h.removeCallbacks(longPress);
+                long dur = System.currentTimeMillis() - downAt;
+
+                if (!dragging && !longPressed && dur < 380) {
                     toggle();
                 } else if (dragging) {
-                    animateTo(progress > 0.5f ? 1f : 0f);
+                    // 上滑超过 30% 视为收起
+                    to(prog > 0.35f ? 1f : 0f);
                 }
                 return true;
         }
@@ -292,35 +400,36 @@ public class IslandView extends View {
         return v < 0 ? 0 : (v > 1 ? 1 : v);
     }
 
-    private final Runnable longPressCheck = new Runnable() {
+    private final Runnable longPress = new Runnable() {
         @Override
         public void run() {
             longPressed = true;
-            demoPulse = !demoPulse;
-            invalidate();
-            if (callback != null) callback.onLongPress();
+            if (cb != null) cb.onLongPress();
         }
     };
 
     // ------------------------------------------------------------------
-    public void startClock() {
-        clockRunning = true;
-        handler.post(clockTick);
+    /** 每秒一次，但只在分钟变化或展开态时才真正重绘 */
+    private void tick() {
+        h.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                long now = System.currentTimeMillis();
+                int minute = (int) (now / 60000);
+                if (minute != lastMinute) {
+                    lastMinute = minute;
+                    Date at = new Date(now);
+                    timeStr = hm.format(at);
+                    dateStr = md.format(at);
+                    if (prog < 0.18f) invalidate();
+                }
+                if (prog >= 0.18f) invalidate();
+                h.postDelayed(this, 1000);
+            }
+        }, 1000);
     }
 
-    public void stopClock() {
-        clockRunning = false;
-        handler.removeCallbacks(clockTick);
-        handler.removeCallbacks(animStep);
-        handler.removeCallbacks(longPressCheck);
+    public void stopTicker() {
+        h.removeCallbacksAndMessages(null);
     }
-
-    private final Runnable clockTick = new Runnable() {
-        @Override
-        public void run() {
-            if (!clockRunning) return;
-            if (progress > 0.05f) invalidate();
-            handler.postDelayed(this, 1000);
-        }
-    };
 }
