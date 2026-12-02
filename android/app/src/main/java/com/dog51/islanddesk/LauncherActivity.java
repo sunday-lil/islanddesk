@@ -35,7 +35,7 @@ import java.util.Locale;
 public class LauncherActivity extends Activity {
 
     private static final int DOCK_SIZE = 4;
-    private static final int PAGE_SIZE = 20;   // 5 行 × 4 列
+    private static final int PAGE_SIZE = 16;   // 4 行 × 4 列（可见区域正好放满）
 
     private final List<AppEntry> all = new ArrayList<>();
     private final List<AppEntry> page = new ArrayList<>();
@@ -47,6 +47,7 @@ public class LauncherActivity extends Activity {
     private LinearLayout dockBar, dots;
     private boolean islandRunning;
     private int currentPage = 0;
+    private long lastSwipeAt = 0L;
 
     static class AppEntry {
         String label;
@@ -70,11 +71,15 @@ public class LauncherActivity extends Activity {
         grid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                // 刚刚切过页 → 认为是滑动误触，直接忽略
+                if (System.currentTimeMillis() - lastSwipeAt < 320) return;
                 if (position < 0 || position >= page.size()) return;
                 AppEntry e = page.get(position);
                 openApp(e, true);
             }
         });
+
+        setupSwipe();
 
         grid.setOnItemLongClickListener((parent, view, position, id) -> {
             if (position >= 0 && position < page.size()) showAppMenu(page.get(position));
@@ -296,6 +301,66 @@ public class LauncherActivity extends Activity {
                 })
                 .setNegativeButton("关闭", null)
                 .show();
+    }
+
+
+    /** 横滑切页：只拦截横向手势，纵向仍交给 GridView 自己滚。 */
+    private void setupSwipe() {
+        final float[] down = new float[2];
+        grid.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    down[0] = e.getX();
+                    down[1] = e.getY();
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                    float dx = e.getX() - down[0];
+                    float dy = e.getY() - down[1];
+                    // 阈值调到 72dp 且要求明显的横向意图，减少误切
+                    if (Math.abs(dx) > dp(72) && Math.abs(dx) > Math.abs(dy) * 1.8f) {
+                        if (dx < 0) goPage(currentPage + 1, -1);
+                        else goPage(currentPage - 1, 1);
+                    }
+                    break;
+            }
+            return false;   // 交回 GridView，保证纵向滚动与点击正常
+        });
+    }
+
+    /**
+     * 切页，带 iOS 式的「滑出 → 滑入」动画。
+     * @param dir -1 表示向左切（下一页），+1 表示向右切（上一页）
+     */
+    private void goPage(int target, int dir) {
+        if (search != null && search.getText().length() > 0) return;  // 搜索态不分页
+        int pages = Math.max(1, (all.size() + PAGE_SIZE - 1) / PAGE_SIZE);
+        if (target < 0 || target >= pages) {
+            toast(target < 0 ? "已经是第一页" : "已经是最后一页");
+            return;
+        }
+        lastSwipeAt = System.currentTimeMillis();
+
+        final float shift = dp(56) * dir;
+        final int next = target;
+
+        // 滑出
+        grid.animate()
+                .translationX(-shift)
+                .alpha(0.25f)
+                .setDuration(110)
+                .withEndAction(() -> {
+                    currentPage = next;
+                    filter("");
+                    // 从另一侧滑入
+                    grid.setTranslationX(shift);
+                    grid.setAlpha(0.25f);
+                    grid.animate()
+                            .translationX(0f)
+                            .alpha(1f)
+                            .setDuration(160)
+                            .start();
+                })
+                .start();
     }
 
     private void toggleIsland() {
