@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="desk_bg">#0A0A0C</color>
+    <color name="desk_row">#121216</color>
+    <color name="desk_text">#EDEDED</color>
+    <color name="desk_sub">#7A7A80</color>
+    <color name="desk_accent">#34C759</color>
+    <color name="call_bg">#0B1220</color>
+    <color name="call_accent">#2ECC71</color>
+    <color name="call_danger">#E74C3C</color>
+    <color name="call_text">#ECF0F1</color>
+    <color name="call_sub">#95A5A6</color>
+    <color name="call_btn_text">#FFFFFF</color>
+</resources>
